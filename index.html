@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>TIME TUNNEL - Sol Kwon</title>
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+  width: 100%; height: 100%;
+  background: #000;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+#wrap { position: relative; }
+canvas { display: block; }
+#clock {
+  position: absolute;
+  bottom: 22px; left: 0; right: 0;
+  text-align: center;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 11px;
+  letter-spacing: 9px;
+  color: rgba(255, 255, 255, 0.50);
+  text-shadow: 0 0 14px rgba(255,255,255,0.15);
+  pointer-events: none;
+  user-select: none;
+}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="clock">00:00:00</div>
+</div>
+<script>
+'use strict';
+
+const canvas  = document.getElementById('c');
+const ctx     = canvas.getContext('2d');
+const clockEl = document.getElementById('clock');
+const wrap    = document.getElementById('wrap');
+
+// ── Sizing: maintain 9:16 ─────────────────────────────────────────────────
+function resize() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  let cw, ch;
+  if (vw * 16 < vh * 9) { cw = vw;         ch = vw * 16 / 9; }
+  else                   { ch = vh;         cw = vh * 9  / 16; }
+  canvas.width  = Math.round(cw);
+  canvas.height = Math.round(ch);
+  wrap.style.width  = canvas.width  + 'px';
+  wrap.style.height = canvas.height + 'px';
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Hour → palette base hue ───────────────────────────────────────────────
+// Maps each hour to an evocative hue anchor:
+//   00-05 midnight: deep indigo/violet
+//   06-11 dawn:     cyan → lime
+//   12-17 noon:     amber → magenta
+//   18-23 dusk:     red-violet → indigo
+const HOUR_HUES = [
+  235, 245, 258, 270, 262, 248,   // 00-05
+  210, 188, 168, 145, 115,  88,   // 06-11
+   62,  40,  20,   5, 345, 318,   // 12-17
+  296, 280, 268, 255, 243, 237    // 18-23
+];
+
+// ── Gradient palette per band ─────────────────────────────────────────────
+// BURNING NEON: black-edge → neon-A → neon-B → neon-C → VOID-CENTER (mirror)
+// Peaks at 80-88% lightness for maximum psychedelic intensity
+function buildGradient(x0, x1, hue) {
+  const h1 = (hue)       % 360;   // base
+  const h2 = (hue +  48) % 360;   // +48  e.g. indigo→magenta
+  const h3 = (hue + 105) % 360;   // +105 e.g. →red-orange
+  const h4 = (hue + 168) % 360;   // +168 e.g. →yellow
+  const h5 = (hue + 228) % 360;   // +228 e.g. →cyan/lime
+  const g  = ctx.createLinearGradient(x0, 0, x1, 0);
+  // Outer edge (dark shadow)
+  g.addColorStop(0.00, '#000');
+  // Outer neon burst
+  g.addColorStop(0.07, `hsl(${h5},100%,75%)`);
+  g.addColorStop(0.17, `hsl(${h4},100%,84%)`);   // hottest peak
+  g.addColorStop(0.28, `hsl(${h3},100%,78%)`);
+  g.addColorStop(0.38, `hsl(${h2},100%,70%)`);
+  // Fade into the dark void
+  g.addColorStop(0.44, `hsl(${h1},100%,28%)`);
+  g.addColorStop(0.50, '#000');                   // absolute void center
+  g.addColorStop(0.56, `hsl(${h1},100%,28%)`);
+  // Mirror side
+  g.addColorStop(0.62, `hsl(${h2},100%,70%)`);
+  g.addColorStop(0.72, `hsl(${h3},100%,78%)`);
+  g.addColorStop(0.83, `hsl(${h4},100%,84%)`);   // hottest peak
+  g.addColorStop(0.93, `hsl(${h5},100%,75%)`);
+  g.addColorStop(1.00, '#000');
+  return g;
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────────
+function draw() {
+  requestAnimationFrame(draw);
+
+  const W = canvas.width, H = canvas.height;
+  const now = new Date();
+  const hr  = now.getHours();
+  const mn  = now.getMinutes();
+  const sc  = now.getSeconds();
+  const ms  = now.getMilliseconds();
+
+  // Clock text
+  clockEl.textContent =
+    String(hr).padStart(2,'0') + ':' +
+    String(mn).padStart(2,'0') + ':' +
+    String(sc).padStart(2,'0');
+
+  // ── Derived parameters ─────────────────────────────────────────────────
+  const baseHue  = HOUR_HUES[hr];
+  const numBands = 10 + Math.round(mn / 59 * 38);      // 10 – 48
+  const scrollT  = sc + ms / 1000;                      // continuous seconds
+  // Pulse: smooth 0→1→0 each second, drives border breathing
+  const pulse    = Math.sin(ms / 1000 * Math.PI);       // 0..1
+
+  // ── Geometry ───────────────────────────────────────────────────────────
+  const vpX     = W * 0.5;
+  const vpY     = H * 0.07;                             // vanishing point
+  const tunnelH = H - vpY;
+  const maxHW   = W * 0.455;                            // half-width at bottom
+
+  // Band height uniform in screen space; one band scrolls per second
+  const bandH   = tunnelH / numBands;
+  const scrollPx = (scrollT % 1) * bandH;
+
+  // Half-width at a given screen Y
+  const hw = y => Math.max(0, (y - vpY) / tunnelH) * maxHW;
+
+  // ── Clear ──────────────────────────────────────────────────────────────
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  // ── Bands ──────────────────────────────────────────────────────────────
+  // KEY: each band uses CONSTANT width (= hw at band bottom) → creates staircase outer edge
+  // Colored fraction per band; remainder is pure black gap = stair riser shadow
+  const FILL_FRAC = 0.72;
+
+  for (let bi = -1; bi <= numBands + 1; bi++) {
+    const y1 = vpY + bi * bandH - scrollPx;                 // band top
+    const y2 = y1 + bandH * FILL_FRAC;                     // band bottom (colored part)
+
+    if (y2 < 0 || y1 > H) continue;
+
+    const cy1 = Math.max(y1, vpY);
+    const cy2 = Math.min(y2, H);
+    if (cy2 <= cy1) continue;
+
+    // Width is fixed to hw at the BAND'S bottom → creates crisp rectangular slabs
+    // that step outward band-by-band (staircase silhouette)
+    const slabHW = hw(y2);
+    if (slabHW < 1) continue;
+
+    // Hue: drifts with scroll so colors flow toward vanishing point
+    const rawIdx = ((bi - Math.floor(scrollT)) % numBands + numBands * 4) % numBands;
+    const hue    = (baseHue + (rawIdx / numBands) * 290) % 360;
+
+    // Rectangular band (constant width) — the staircase key
+    ctx.fillStyle = buildGradient(vpX - slabHW, vpX + slabHW, hue);
+    ctx.fillRect(vpX - slabHW, cy1, slabHW * 2, cy2 - cy1);
+
+    // ── Top-edge shadow wedge: darkens the inner corner, fakes 3D depth ──
+    if (cy1 >= vpY && cy1 < H && slabHW > 4) {
+      const notchW = slabHW * 0.20 * (0.65 + pulse * 0.35);
+      const notchD = (cy2 - cy1) * 0.35;
+
+      const ns = ctx.createLinearGradient(0, cy1, 0, cy1 + notchD);
+      ns.addColorStop(0,   'rgba(0,0,0,0.88)');
+      ns.addColorStop(1,   'rgba(0,0,0,0)');
+      ctx.fillStyle = ns;
+
+      ctx.beginPath();
+      ctx.moveTo(vpX - slabHW,            cy1);
+      ctx.lineTo(vpX - slabHW + notchW,   cy1);
+      ctx.lineTo(vpX - slabHW,            cy1 + notchD);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(vpX + slabHW,            cy1);
+      ctx.lineTo(vpX + slabHW - notchW,   cy1);
+      ctx.lineTo(vpX + slabHW,            cy1 + notchD);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // ── Hard black separator lines — "knife-cut" borders ───────────────────
+  const borderBase = 1.2 + pulse * 2.2;                   // breathes 1.2–3.4 px
+  for (let bi = 0; bi <= numBands + 1; bi++) {
+    const y = vpY + bi * bandH - scrollPx;
+    if (y < vpY || y > H) continue;
+    const slabHW = hw(y + bandH * FILL_FRAC);
+    if (slabHW < 1) continue;
+
+    const lw = Math.max(0.8, borderBase * Math.pow((y - vpY) / tunnelH, 0.6));
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(vpX - slabHW, y);
+    ctx.lineTo(vpX + slabHW, y);
+    ctx.stroke();
+  }
+
+  // ── Neon glow pass (lighter blend) ────────────────────────────────────
+  // Re-draw bands at ~30% opacity with 'lighter' composite for bloom effect
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 0.22;
+  for (let bi = -1; bi <= numBands + 1; bi++) {
+    const y1 = vpY + bi * bandH - scrollPx;
+    const y2 = y1 + bandH * FILL_FRAC;
+    if (y2 < 0 || y1 > H) continue;
+    const cy1 = Math.max(y1, vpY);
+    const cy2 = Math.min(y2, H);
+    if (cy2 <= cy1) continue;
+    const slabHW = hw(y2);
+    if (slabHW < 1) continue;
+    const rawIdx = ((bi - Math.floor(scrollT)) % numBands + numBands * 4) % numBands;
+    const hue    = (baseHue + (rawIdx / numBands) * 290) % 360;
+    ctx.fillStyle = buildGradient(vpX - slabHW, vpX + slabHW, hue);
+    ctx.fillRect(vpX - slabHW, cy1, slabHW * 2, cy2 - cy1);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+
+  // ── Vanishing-point glow ───────────────────────────────────────────────
+  const glowHue = baseHue;
+  const glowR   = W * (0.18 + pulse * 0.04);
+  const glow    = ctx.createRadialGradient(vpX, vpY, 0, vpX, vpY, glowR);
+  glow.addColorStop(0,   `hsla(${glowHue},100%,95%,0.30)`);
+  glow.addColorStop(0.4, `hsla(${(glowHue+60)%360},100%,70%,0.10)`);
+  glow.addColorStop(1,   `hsla(${glowHue},100%,50%,0)`);
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
+  // ── Vignette ───────────────────────────────────────────────────────────
+  const vig = ctx.createRadialGradient(vpX, H * 0.5, H * 0.15, vpX, H * 0.5, H * 0.75);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+}
+
+draw();
+</script>
+</body>
+</html>
